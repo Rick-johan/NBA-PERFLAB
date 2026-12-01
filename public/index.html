@@ -9,12 +9,26 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>NBA PerfLab</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2">
-  <link rel="apple-touch-icon" href="favicon.svg?v=2">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 </head>
 <body>
+  <!-- Splash Screen PWA animé au démarrage -->
+  <div id="pwa-splash" class="pwa-splash">
+    <div class="splash-logo">
+      <img src="icon-180.png" alt="NBA PerfLab" class="splash-icon">
+      <div class="splash-title">NBA <span>PerfLab</span></div>
+      <div id="splash-status" class="splash-sub">Initialisation du laboratoire…</div>
+      <div class="splash-bar"><div id="splash-bar-fill" class="splash-bar-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Notifications Flash en direct -->
+  <div id="flash-toast-stack" class="flash-toast-stack"></div>
+
   <div class="app-shell">
     <!-- Sidebar fixe à gauche -->
     <aside class="sidebar">
@@ -23,22 +37,31 @@
           <div class="brand-dot">🏀</div>
           <span>NBA <span style="color:var(--accent);">PerfLab</span></span>
         </div>
-        <div id="sync-pill" class="sync-pill">
-          <div class="spinner"></div>
-          <span>Sync…</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="btn-pwa-install" class="btn btn-primary notif-btn" style="display:none;" title="Installer l'application">📲 Installer</button>
+          <button type="button" id="btn-notif-perm" class="btn btn-ghost notif-btn" title="Activer les alertes Live">🔔</button>
+          <div id="sync-pill" class="sync-pill">
+            <div class="spinner"></div>
+            <span>Sync…</span>
+          </div>
         </div>
       </div>
 
       <!-- Navigation en 5 étapes -->
       <nav class="nav-tabs">
-        <button type="button" class="nav-tab active" data-tab="tab-phase-a">1. Effectifs &amp; Forme</button>
-        <button type="button" class="nav-tab" data-tab="tab-phase-b">2. Capture &amp; Cotes</button>
-        <button type="button" class="nav-tab" data-tab="tab-top5">3. Picks Retenus</button>
-        <button type="button" class="nav-tab" data-tab="tab-live">4. Résultats Live</button>
-        <button type="button" class="nav-tab" data-tab="tab-history">5. Historique</button>
+        <button type="button" class="nav-tab active" data-tab="tab-phase-a"><span class="tab-desktop">1. Effectifs &amp; Forme</span><span class="tab-mobile">1. Effectif</span></button>
+        <button type="button" class="nav-tab" data-tab="tab-phase-b"><span class="tab-desktop">2. Capture &amp; Cotes</span><span class="tab-mobile">2. Cotes</span></button>
+        <button type="button" class="nav-tab" data-tab="tab-top5"><span class="tab-desktop">3. Picks Retenus</span><span class="tab-mobile">3. Picks</span></button>
+        <button type="button" class="nav-tab" data-tab="tab-live"><span class="tab-desktop">4. Résultats Live</span><span class="tab-mobile">4. Live</span></button>
+        <button type="button" class="nav-tab" data-tab="tab-history"><span class="tab-desktop">5. Historique</span><span class="tab-mobile">5. Hist.</span></button>
       </nav>
 
       <div class="sidebar-section-label">Matchs du jour (04h → 04h)</div>
+
+      <button type="button" id="mobile-match-toggle" class="mobile-match-toggle">
+        <span>🏀 Sélectionner un match…</span>
+        <span>▾</span>
+      </button>
 
       <!-- Cartes des rencontres du jour -->
       <div id="matches-grid" class="matches-grid">
@@ -55,7 +78,15 @@
         <div id="team-filters" class="filter-pills">
           <button type="button" class="filter-pill active" data-team="ALL">Tout l'effectif</button>
         </div>
-        <input type="text" id="player-search" class="search-box" placeholder="Rechercher un joueur…">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select id="prepicks-sort" class="input" style="font-size:0.78rem;padding:7px 10px;border-radius:999px;">
+            <option value="default">Tri : Par défaut</option>
+            <option value="score">Tri : Confiance ↓</option>
+            <option value="pra">Tri : Moy. PRA ↓</option>
+            <option value="min">Tri : Minutes ↓</option>
+          </select>
+          <input type="text" id="player-search" class="search-box" placeholder="Rechercher un joueur…">
+        </div>
       </div>
 
       <div class="card">
@@ -78,6 +109,9 @@
               <tr><td colspan="9" class="empty">Chargement de l'effectif…</td></tr>
             </tbody>
           </table>
+        </div>
+        <div id="prepicks-more-wrap" style="display:none;padding:10px;text-align:center;border-top:1px solid var(--border);">
+          <button type="button" id="btn-show-all-prepicks" class="btn btn-ghost" style="font-size:0.8rem;">👁️ Voir tout l'effectif</button>
         </div>
       </div>
 
@@ -151,6 +185,7 @@
               <button type="button" id="btn-compute-top5" class="btn btn-success">⚡ Sélectionner les Picks</button>
             </div>
           </div>
+          <div id="betclic-import-status" style="display:none;padding:8px 16px;font-size:0.78rem;color:var(--green);background:var(--green-soft);border-bottom:1px solid var(--border);"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -177,7 +212,10 @@
     <section id="tab-top5" class="tab-panel">
       <div class="toolbar" style="margin-bottom:12px;">
         <span id="top5-match-label" style="font-weight:800;font-size:0.95rem;color:var(--text-2);">Picks retenus</span>
-        <button type="button" id="btn-reset-top5" class="btn btn-ghost">🗑️ Annuler / Réinitialiser</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btn-add-all-top5" class="btn btn-primary" style="display:none;">➕ Tout ajouter au coupon</button>
+          <button type="button" id="btn-reset-top5" class="btn btn-ghost">🗑️ Annuler / Réinitialiser</button>
+        </div>
       </div>
       <div id="top5-container" class="picks-grid">
         <div class="empty" style="grid-column:1/-1;">Sélectionnez vos lignes à l'Étape 2 pour afficher les picks retenus.</div>
@@ -246,15 +284,27 @@
       </div>
     </section>
 
-    <!-- ÉTAPE 5 : HISTORIQUE PAR DATES (KPIs + ACCORDÉONS) -->
+    <!-- ÉTAPE 5 : HISTORIQUE PAR DATES (KPIs + FILTRES + ACCORDÉONS) -->
     <section id="tab-history" class="tab-panel">
       <div id="history-kpis" class="kpi-strip" style="display:none;"></div>
-      <div id="history-container" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="toolbar" style="margin-bottom:12px;">
+        <div id="history-filters" class="filter-pills">
+          <button type="button" class="filter-pill active" data-hfilter="ALL">Tous</button>
+          <button type="button" class="filter-pill" data-hfilter="won">✅ Gagnés</button>
+          <button type="button" class="filter-pill" data-hfilter="lost">❌ Perdus</button>
+          <button type="button" class="filter-pill" data-hfilter="pending">⏳ En attente / Live</button>
+        </div>
+        <input type="text" id="history-search" class="search-box" placeholder="Filtrer par joueur ou équipe…">
+      </div>
+      <div id="history-container" style="display:flex;flex-direction:column;gap:10px;">
         <div class="empty">Chargement de l'historique…</div>
       </div>
     </section>
     </main>
   </div>
+
+  <!-- Bouton rapide Remonter en haut -->
+  <button type="button" id="btn-scroll-top" class="scroll-top-btn" title="Remonter en haut">↑</button>
 
   <!-- Panier flottant Coupon Betclic.ci (compact et replié par défaut) -->
   <div id="coupon-bar" class="coupon-bar collapsed" style="display:none;">

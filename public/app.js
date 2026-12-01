@@ -3,15 +3,34 @@
 // Toutes fonctionnalités préservées : 04h-04h, Logos, B, OCR, <=30, Live, Historique
 // ============================================================
 
+window.__pwaPrompt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  window.__pwaPrompt = e;
+  const btn = document.getElementById('btn-pwa-install');
+  if (btn) btn.style.display = 'inline-flex';
+});
+window.addEventListener('appinstalled', () => {
+  window.__pwaPrompt = null;
+  const btn = document.getElementById('btn-pwa-install');
+  if (btn) btn.style.display = 'none';
+});
+
 const state = {
   currentMatchId: null,
   currentMatch: null,
   fixtures: [],
   prePicks: [],
   teamFilter: 'ALL',
+  prePicksSort: 'default',
   searchQuery: '',
   top5: [],
   top5Others: [],
+  showAllPrePicks: false,
+  liveLastStatus: {},
+  historyData: [],
+  historyFilter: 'ALL',
+  historySearch: '',
   coupon: (() => { try { return JSON.parse(localStorage.getItem('nba_perflab_coupon') || '[]'); } catch { return []; } })(),
   liveTimer: null
 };
@@ -57,9 +76,79 @@ document.addEventListener('DOMContentLoaded', () => {
   setupFilters();
   setupOCR();
   setupEvents();
+  setupNotificationsButton();
+  setupPwaInstallButton();
   renderCouponBar();
-  loadDailyMatches();
+
+  const splash = document.getElementById('pwa-splash');
+  const sText = document.getElementById('splash-status');
+  const sBar = document.getElementById('splash-bar-fill');
+  const setSplash = (pct, msg) => {
+    if (sBar) sBar.style.width = `${pct}%`;
+    if (sText && msg) sText.textContent = msg;
+  };
+  setSplash(35, 'Synchronisation des matchs du jour…');
+  const minWait = new Promise(r => setTimeout(r, 1650));
+  const maxWait = new Promise(r => setTimeout(r, 4500));
+  const syncTask = loadDailyMatches().then(() => setSplash(90, 'Prêt 🏀'));
+  Promise.race([Promise.all([minWait, syncTask]), maxWait]).then(() => {
+    setSplash(100, 'Prêt 🏀');
+    if (splash) setTimeout(() => splash.classList.add('hide'), 320);
+  });
 });
+
+function setupPwaInstallButton() {
+  const btn = document.getElementById('btn-pwa-install');
+  if (!btn) return;
+  if (window.__pwaPrompt) {
+    btn.style.display = 'inline-flex';
+  }
+  btn.addEventListener('click', async () => {
+    const promptEvt = window.__pwaPrompt;
+    if (!promptEvt) return;
+    promptEvt.prompt();
+    await promptEvt.userChoice;
+    window.__pwaPrompt = null;
+    btn.style.display = 'none';
+  });
+}
+
+function setupNotificationsButton() {
+  const btn = document.getElementById('btn-notif-perm');
+  if (!btn) return;
+  const updateUI = () => {
+    if (!('Notification' in window)) {
+      btn.style.display = 'none';
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      btn.classList.add('granted');
+      btn.textContent = '🔔 Actives';
+      btn.title = 'Alertes Live activées';
+    } else if (Notification.permission === 'denied') {
+      btn.textContent = '🔕 Bloquées';
+      btn.title = 'Autorisez les notifications dans les réglages du navigateur';
+    } else {
+      btn.textContent = '🔔 Alertes';
+      btn.title = 'Cliquer pour activer les notifications en direct';
+    }
+  };
+  updateUI();
+  btn.addEventListener('click', async () => {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      updateUI();
+      if (perm === 'granted') {
+        showFlashToast('win', '🔔 Alertes Live activées !', 'Vous serez prévenu dès qu’un joueur atteint son objectif.');
+      }
+    } else if (Notification.permission === 'granted') {
+      showFlashToast('win', '🔔 Alertes déjà actives', 'Les notifications Live sont bien activées.');
+    } else {
+      alert('Les notifications sont bloquées par votre navigateur. Activez-les dans les paramètres du site.');
+    }
+  });
+}
 
 // ============================================================
 // NAVIGATION ONGLETS + POLLING LIVE
@@ -81,9 +170,11 @@ function setupTabs() {
         stopLivePolling();
       }
       if (target === 'tab-history') {
+        document.body.classList.add('on-history-tab');
         loadHistory();
         startHistoryPolling();
       } else {
+        document.body.classList.remove('on-history-tab');
         stopHistoryPolling();
       }
     });
@@ -131,6 +222,58 @@ function setupEvents() {
   document.getElementById('btn-reset-lines')?.addEventListener('click', () => handleResetCalibration(false));
   document.getElementById('btn-reset-top5')?.addEventListener('click', () => handleResetCalibration(true));
   document.getElementById('btn-refresh-live').addEventListener('click', refreshLiveResults);
+  document.getElementById('mobile-match-toggle')?.addEventListener('click', () => {
+    document.getElementById('matches-grid')?.classList.toggle('mobile-open');
+  });
+  document.getElementById('btn-show-all-prepicks')?.addEventListener('click', () => {
+    state.showAllPrePicks = true;
+    renderPrePicksTable();
+  });
+  document.getElementById('prepicks-sort')?.addEventListener('change', e => {
+    state.prePicksSort = e.target.value;
+    renderPrePicksTable();
+  });
+  document.getElementById('btn-add-all-top5')?.addEventListener('click', () => {
+    if (!state.currentMatch || !state.top5 || state.top5.length === 0) return;
+    state.top5.forEach(p => {
+      const item = {
+        playerName: p.playerName,
+        team: p.team,
+        homeTeam: state.currentMatch.homeTeam,
+        awayTeam: state.currentMatch.awayTeam,
+        side: p.side,
+        line: p.line,
+        odd: p.odd || 1.85
+      };
+      const key = getCouponKey(item);
+      if (!state.coupon.some(c => c.key === key)) {
+        state.coupon.push({ ...item, key });
+      }
+    });
+    saveCoupon();
+    renderCouponBar();
+    refreshCouponButtons();
+    showFlashToast('win', '🛒 Picks ajoutés au coupon', `${state.top5.length} sélection(s) prête(s) pour Betclic.ci`);
+  });
+  document.getElementById('history-filters')?.querySelectorAll('.filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.getElementById('history-filters').querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.historyFilter = btn.dataset.hfilter || 'ALL';
+      renderHistoryList();
+    });
+  });
+  document.getElementById('history-search')?.addEventListener('input', e => {
+    state.historySearch = e.target.value.trim().toLowerCase();
+    renderHistoryList();
+  });
+  const scrollBtn = document.getElementById('btn-scroll-top');
+  if (scrollBtn) {
+    window.addEventListener('scroll', () => {
+      scrollBtn.classList.toggle('show', window.scrollY > 280);
+    }, { passive: true });
+    scrollBtn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  }
   document.getElementById('coupon-toggle-btn')?.addEventListener('click', () => {
     document.getElementById('coupon-bar')?.classList.toggle('collapsed');
   });
@@ -229,6 +372,7 @@ async function selectMatch(sofascoreEventId) {
   pill.classList.add('show');
 
   state.teamFilter = 'ALL';
+  state.showAllPrePicks = false;
   state.top5 = [];
   state.top5Others = [];
   renderTop5Cards([], []);
@@ -246,6 +390,9 @@ async function selectMatch(sofascoreEventId) {
       state.currentMatch = result.data.match;
       state.currentMatchId = result.data.match._id;
       const matchTitle = `${state.currentMatch.homeTeam} vs ${state.currentMatch.awayTeam}`;
+      const mToggle = document.getElementById('mobile-match-toggle');
+      if (mToggle) mToggle.innerHTML = `<span>🏀 ${matchTitle}</span><span>▾</span>`;
+      document.getElementById('matches-grid')?.classList.remove('mobile-open');
       const bTitle = document.getElementById('phase-b-title');
       if (bTitle) bTitle.textContent = `Joueurs éligibles — ${matchTitle}`;
       const tLabel = document.getElementById('top5-match-label');
@@ -267,6 +414,7 @@ function renderTeamFilters(match) {
   const wrap = document.getElementById('team-filters');
   wrap.innerHTML = `
     <button type="button" class="filter-pill active" data-team="ALL">Tout l'effectif</button>
+    <button type="button" class="filter-pill" data-team="STARTERS">⭐ Titulaires</button>
     <button type="button" class="filter-pill" data-team="${match.homeTeam}">${getTeamAbbr(match.homeTeam)} • ${match.homeTeam}</button>
     <button type="button" class="filter-pill" data-team="${match.awayTeam}">${getTeamAbbr(match.awayTeam)} • ${match.awayTeam}</button>
   `;
@@ -275,6 +423,7 @@ function renderTeamFilters(match) {
       wrap.querySelectorAll('.filter-pill').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       state.teamFilter = btn.dataset.team;
+      state.showAllPrePicks = false;
       renderPrePicksTable();
     });
   });
@@ -301,18 +450,40 @@ function renderPrePicksTable() {
   outTbody.innerHTML = '';
 
   const filtered = state.prePicks.filter(p => {
-    const matchTeam = state.teamFilter === 'ALL' || p.team === state.teamFilter;
+    const matchTeam =
+      state.teamFilter === 'ALL' ||
+      (state.teamFilter === 'STARTERS' ? Boolean(p.isStarter) : p.team === state.teamFilter);
     const matchSearch = !state.searchQuery || p.playerName.toLowerCase().includes(state.searchQuery);
     return matchTeam && matchSearch;
   });
 
   const activeList = filtered.filter(p => !p.isInjuredOut);
+  if (state.prePicksSort === 'score') {
+    activeList.sort((a, b) => (b.preMatchScore || 0) - (a.preMatchScore || 0));
+  } else if (state.prePicksSort === 'pra') {
+    activeList.sort((a, b) => (b.praAvg || 0) - (a.praAvg || 0));
+  } else if (state.prePicksSort === 'min') {
+    activeList.sort((a, b) => (b.minutesAvg || 0) - (a.minutesAvg || 0));
+  }
   const outList = filtered.filter(p => p.isInjuredOut);
 
-  if (activeList.length === 0) {
+  const moreWrap = document.getElementById('prepicks-more-wrap');
+  const moreBtn = document.getElementById('btn-show-all-prepicks');
+  const limit = (!state.showAllPrePicks && !state.searchQuery && activeList.length > 12) ? 12 : activeList.length;
+  const visibleActive = activeList.slice(0, limit);
+  if (moreWrap && moreBtn) {
+    if (activeList.length > limit) {
+      moreWrap.style.display = 'block';
+      moreBtn.textContent = `👁️ Voir les ${activeList.length - limit} autres joueurs (${activeList.length} au total)`;
+    } else {
+      moreWrap.style.display = 'none';
+    }
+  }
+
+  if (visibleActive.length === 0) {
     tbody.innerHTML = `<tr><td colspan="9" class="empty">Aucun joueur actif trouvé.</td></tr>`;
   } else {
-    activeList.forEach(p => {
+    visibleActive.forEach(p => {
       const tr = document.createElement('tr');
       const avg = p.praAvg || 0;
 
@@ -343,20 +514,20 @@ function renderPrePicksTable() {
       }).join(' ');
 
       tr.innerHTML = `
-        <td>
+        <td data-label="Joueur">
           <div class="player-cell">
             <span class="team-tag">${getTeamAbbr(p.team)}</span>
             <strong>${p.playerName}</strong>
           </div>
         </td>
-        <td>${statusBadge}</td>
-        <td style="color:var(--text-2);">${p.minutesAvg || 0}m</td>
-        <td><div class="pra-row">${formChips}</div></td>
-        <td><strong>${avg}</strong></td>
-        <td><strong style="color:var(--accent);font-size:0.95rem;">${p.projectedThreshold || '—'}</strong></td>
-        <td>${avisHtml}</td>
-        <td>${confHtml}</td>
-        <td>${flagsHtml || '<span style="color:var(--text-3);">—</span>'}</td>
+        <td data-label="Statut">${statusBadge}</td>
+        <td data-label="Min" style="color:var(--text-2);">${p.minutesAvg || 0}m</td>
+        <td data-label="5 Derniers Matchs" class="col-full"><div class="pra-row">${formChips}</div></td>
+        <td data-label="Moy."><strong>${avg}</strong></td>
+        <td data-label="Seuil Estimé"><strong style="color:var(--accent);font-size:0.95rem;">${p.projectedThreshold || '—'}</strong></td>
+        <td data-label="Avis">${avisHtml}</td>
+        <td data-label="Confiance">${confHtml}</td>
+        <td data-label="Contexte" class="col-full">${flagsHtml || '<span style="color:var(--text-3);">—</span>'}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -377,10 +548,10 @@ function renderPrePicksTable() {
           : `<span class="pra-chip${latestCls}"${titleAttr}>${v}</span>`;
       }).join('');
       tr.innerHTML = `
-        <td><div class="player-cell"><span class="team-tag">${getTeamAbbr(p.team)}</span><strong>${p.playerName}</strong></div></td>
-        <td><span class="badge badge-red">🚑 FORFAIT (${p.injuryStatus || 'Out'})</span></td>
-        <td style="color:var(--text-3);font-size:0.8rem;">${p.injuryReason || 'Blessé'}</td>
-        <td><div class="pra-row">${formChips}</div></td>
+        <td data-label="Joueur"><div class="player-cell"><span class="team-tag">${getTeamAbbr(p.team)}</span><strong>${p.playerName}</strong></div></td>
+        <td data-label="Statut"><span class="badge badge-red">🚑 FORFAIT (${p.injuryStatus || 'Out'})</span></td>
+        <td data-label="Motif" class="col-full" style="color:var(--text-3);font-size:0.8rem;">${p.injuryReason || 'Blessé'}</td>
+        <td data-label="5 Derniers Matchs" class="col-full"><div class="pra-row">${formChips}</div></td>
       `;
       outTbody.appendChild(tr);
     });
@@ -431,16 +602,16 @@ function buildCalibrationFromEligible(eligiblePlayers) {
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>
+      <td data-label="Joueur">
         <input type="text" class="input player-name-input" value="${p.name}" style="width:130px;max-width:100%;">
         <div style="font-size:0.7rem;color:var(--text-3);margin-top:2px;">${pre?.team || p.team || ''}</div>
       </td>
-      <td>${statut}</td>
-      <td><input type="number" step="0.5" class="input line-input" value="${p.line}" style="width:60px;"></td>
-      <td><input type="number" step="0.01" class="input odd-over-input" value="${p.oddOver}" style="width:58px;"></td>
-      <td><input type="number" step="0.01" class="input odd-under-input" value="${p.oddUnder}" style="width:58px;"></td>
-      <td>${preInfo}</td>
-      <td><button type="button" class="btn btn-ghost" onclick="this.closest('tr').remove()" style="padding:4px 8px;">✕</button></td>
+      <td data-label="Statut">${statut}</td>
+      <td data-label="Ligne (.5)"><input type="number" step="0.5" class="input line-input" value="${p.line}" style="width:60px;"></td>
+      <td data-label="Cote (+)"><input type="number" step="0.01" class="input odd-over-input" value="${p.oddOver}" style="width:58px;"></td>
+      <td data-label="Cote (-)"><input type="number" step="0.01" class="input odd-under-input" value="${p.oddUnder}" style="width:58px;"></td>
+      <td data-label="Pré-Match & Écart">${preInfo}</td>
+      <td data-label="Suppr."><button type="button" class="btn btn-ghost" onclick="this.closest('tr').remove()" style="padding:4px 8px;">✕</button></td>
     `;
     tbody.appendChild(tr);
   });
@@ -703,6 +874,12 @@ async function handleImportBetclic() {
       oddUnder: p.oddUnder
     }));
     buildCalibrationFromEligible(mapped);
+    const statusBanner = document.getElementById('betclic-import-status');
+    if (statusBanner) {
+      const hhmm = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+      statusBanner.style.display = 'block';
+      statusBanner.textContent = `✅ ${mapped.length} joueurs importés depuis Betclic.ci à ${hhmm}`;
+    }
   } catch (err) {
     alert('Erreur import Betclic.ci : ' + err.message);
   } finally {
@@ -806,7 +983,7 @@ function renderTop5Cards(picks, others = []) {
           odd: o.odd || 1.85
         }) : '';
         tr.innerHTML = `
-          <td>
+          <td data-label="Joueur">
             <div class="player-cell">
               <span class="team-tag">${getTeamAbbr(o.team)}</span>
               <div>
@@ -815,16 +992,16 @@ function renderTop5Cards(picks, others = []) {
               </div>
             </div>
           </td>
-          <td><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'} ${o.line}</strong></td>
-          <td>${o.odd || 1.85}</td>
-          <td><strong>${o.praAvg ?? '-'}</strong></td>
-          <td>
+          <td data-label="Tendance"><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'} ${o.line}</strong></td>
+          <td data-label="Cote">${o.odd || 1.85}</td>
+          <td data-label="Moy. PRA"><strong>${o.praAvg ?? '-'}</strong></td>
+          <td data-label="Confiance">
             <div class="conf-gauge">
               <div class="conf-bar"><div class="conf-fill" style="width:${pct}%"></div></div>
               <strong>${pct}%</strong>
             </div>
           </td>
-          <td>
+          <td data-label="Motif & Analyse" class="col-full">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
               <div>
                 <span class="badge badge-orange" style="margin-bottom:3px;">${o.exclusionReason || 'Non retenu'}</span>
@@ -840,6 +1017,9 @@ function renderTop5Cards(picks, others = []) {
       othersAcc.style.display = 'none';
     }
   }
+
+  const allBtn = document.getElementById('btn-add-all-top5');
+  if (allBtn) allBtn.style.display = (picks && picks.length > 0) ? 'inline-flex' : 'none';
 
   if (!picks || picks.length === 0) {
     container.innerHTML = `<div class="empty" style="grid-column:1/-1;">Aucun joueur ne remplit les critères stricts (Étape 1 ∩ Étape 2, non blessé, ligne ≤ 30, écart logique suffisant).</div>`;
@@ -922,24 +1102,41 @@ async function refreshLiveResults() {
       ? `EN DIRECT • ${g.detail}`
       : (g.state === 'post' ? `TERMINÉ • ${g.detail}` : `À VENIR • ${g.detail}`);
 
-    document.getElementById('live-status-text').textContent = statusText;
+    const liveItems = data.items || [];
+    const wonLiveCount = liveItems.filter(i => i.status === 'won' || i.status === 'live_won').length;
+    const lostLiveCount = liveItems.filter(i => i.status === 'lost' || i.status === 'live_lost').length;
+    const summaryNote = liveItems.length > 0 && g.state !== 'pre'
+      ? ` • ${wonLiveCount}/${liveItems.length} validés${lostLiveCount > 0 ? `, ${lostLiveCount} perdu(s)` : ''}`
+      : '';
+    document.getElementById('live-status-text').textContent = statusText + summaryNote;
     document.getElementById('live-score-display').textContent =
       `${g.homeTeam} ${g.homeScore} — ${g.awayScore} ${g.awayTeam}`;
 
     const tbody = document.getElementById('live-tbody');
     tbody.innerHTML = '';
 
-    if (!data.items || data.items.length === 0) {
+    if (liveItems.length === 0) {
       tbody.innerHTML = `<tr><td colspan="9" class="empty">Aucun pick retenu à suivre pour ce match.</td></tr>`;
       return;
     }
 
-    data.items.forEach(item => {
+    liveItems.forEach(item => {
       const tr = document.createElement('tr');
       const isOver = item.side === 'OVER';
       const isDnp = Boolean(item.didNotPlay);
       if (isDnp) tr.style.cssText = 'opacity:0.5;filter:grayscale(0.7);';
       const pct = isDnp ? 0 : Math.min(100, Math.round(((item.actualPra || 0) / (item.line || 1)) * 100));
+
+      const statusKey = `${state.currentMatchId}__${item.playerName}`;
+      const prevStatus = state.liveLastStatus[statusKey];
+      if (!isDnp && prevStatus !== item.status) {
+        if (item.status === 'live_won' || item.status === 'won') {
+          showFlashToast('win', `🎉 ${item.playerName} • Objectif atteint !`, `${isOver ? 'PLUS' : 'MOINS'} ${item.line} → PRA ${item.actualPra}`);
+        } else if (item.status === 'live_lost' || item.status === 'lost') {
+          showFlashToast('loss', `❌ ${item.playerName} • Pari perdu`, `${isOver ? 'PLUS' : 'MOINS'} ${item.line} → PRA ${item.actualPra}`);
+        }
+      }
+      state.liveLastStatus[statusKey] = item.status;
 
       let badgeHtml = `<span class="badge badge-purple">En attente</span>`;
       if (isDnp) {
@@ -954,27 +1151,52 @@ async function refreshLiveResults() {
         const diff = isOver
           ? `Reste ${(item.line - item.actualPra + 0.5).toFixed(1)}`
           : `Marge ${(item.line - item.actualPra).toFixed(1)}`;
-        badgeHtml = `<span class="badge badge-orange">⏳ ${diff}</span>`;
+        const proj = item.minutes >= 4 ? ` • Proj. ~${Math.round((item.actualPra / item.minutes) * 34)}` : '';
+        badgeHtml = `<span class="badge badge-orange">⏳ ${diff}${proj}</span>`;
       }
 
       tr.innerHTML = `
-        <td><div class="player-cell"><span class="team-tag">${getTeamAbbr(item.team)}</span><strong>${item.playerName}</strong></div></td>
-        <td><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'}</strong></td>
-        <td><strong>${item.line}</strong></td>
-        <td style="color:var(--text-2);">${isDnp ? '—' : `${item.minutes}m`}</td>
-        <td>${isDnp ? '—' : item.points}</td>
-        <td>${isDnp ? '—' : item.rebounds}</td>
-        <td>${isDnp ? '—' : item.assists}</td>
-        <td>
+        <td data-label="Joueur"><div class="player-cell"><span class="team-tag">${getTeamAbbr(item.team)}</span><strong>${item.playerName}</strong></div></td>
+        <td data-label="Pari"><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'}</strong></td>
+        <td data-label="Ligne"><strong>${item.line}</strong></td>
+        <td data-label="Min" style="color:var(--text-2);">${isDnp ? '—' : `${item.minutes}m`}</td>
+        <td data-label="PTS">${isDnp ? '—' : item.points}</td>
+        <td data-label="REB">${isDnp ? '—' : item.rebounds}</td>
+        <td data-label="AST">${isDnp ? '—' : item.assists}</td>
+        <td data-label="PRA Live">
           <strong style="font-size:1rem;color:${isDnp ? 'var(--text-3)' : 'var(--accent)'};">${isDnp ? 'DNP' : item.actualPra}</strong>
           <div class="live-prog-bar"><div class="live-prog-fill" style="width:${pct}%"></div></div>
         </td>
-        <td>${badgeHtml}</td>
+        <td data-label="Statut" class="col-full">${badgeHtml}</td>
       `;
       tbody.appendChild(tr);
     });
   } catch (err) {
     console.error('Erreur live results:', err);
+  }
+}
+
+function showFlashToast(type, title, subtitle) {
+  const stack = document.getElementById('flash-toast-stack');
+  if (stack) {
+    const toast = document.createElement('div');
+    toast.className = `flash-toast ${type}`;
+    toast.innerHTML = `<div class="flash-toast-title">${title}</div><div class="flash-toast-sub">${subtitle}</div>`;
+    stack.appendChild(toast);
+    setTimeout(() => {
+      toast.style.transition = 'opacity 0.3s ease';
+      toast.style.opacity = '0';
+      setTimeout(() => toast.remove(), 320);
+    }, 5500);
+  }
+  if ('Notification' in window && Notification.permission === 'granted') {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then(reg => reg.showNotification(title, { body: subtitle, icon: '/icon-192.png', badge: '/icon-180.png' }))
+        .catch(() => { try { new Notification(title, { body: subtitle, icon: '/icon-192.png' }); } catch (_) {} });
+    } else {
+      try { new Notification(title, { body: subtitle, icon: '/icon-192.png' }); } catch (_) {}
+    }
   }
 }
 
@@ -984,9 +1206,6 @@ async function refreshLiveResults() {
 async function loadHistory(silent = false) {
   const container = document.getElementById('history-container');
   const kpiStrip = document.getElementById('history-kpis');
-  const openKeys = new Set(
-    Array.from(container.querySelectorAll('.acc-open[data-acc-key]')).map(el => el.dataset.accKey)
-  );
   if (!silent) {
     container.innerHTML = `<div class="empty">Chargement de l'historique…</div>`;
     kpiStrip.style.display = 'none';
@@ -996,69 +1215,124 @@ async function loadHistory(silent = false) {
     const res = await fetch('/api/matches/history');
     const data = await res.json();
     const list = data.data || [];
+    state.historyData = list;
 
     if (list.length === 0) {
       container.innerHTML = `<div class="empty">Aucun match validé dans l'historique pour le moment.</div>`;
       return;
     }
 
-    // KPIs globaux
+    // KPIs globaux + ROI simulé à 1u
     const allWon = list.reduce((a, m) => a + (m.summary?.won || 0), 0);
     const allLost = list.reduce((a, m) => a + (m.summary?.lost || 0), 0);
     const allSettled = allWon + allLost;
     const globalRate = allSettled > 0 ? Math.round((allWon / allSettled) * 100) : 0;
+    let netUnits = 0;
+    list.forEach(m => {
+      (m.picks || []).forEach(p => {
+        if (p.didNotPlay || p.outcome === 'void') return;
+        if (p.outcome === 'won') netUnits += ((Number(p.odd) || 1.85) - 1);
+        else if (p.outcome === 'lost') netUnits -= 1;
+      });
+    });
+    const roiSign = netUnits >= 0 ? '+' : '';
+    const roiColor = netUnits >= 0 ? 'var(--green)' : 'var(--red)';
 
     kpiStrip.style.display = 'grid';
     kpiStrip.innerHTML = `
-      <div class="kpi-card"><span class="kpi-label">Matchs validés</span><span class="kpi-val">${list.length}</span></div>
+      <div class="kpi-card"><span class="kpi-label">Matchs</span><span class="kpi-val">${list.length}</span></div>
       <div class="kpi-card"><span class="kpi-label">Picks gagnés</span><span class="kpi-val" style="color:var(--green);">${allWon} / ${allSettled}</span></div>
-      <div class="kpi-card"><span class="kpi-label">Taux de réussite</span><span class="kpi-val" style="color:var(--accent);">${globalRate}%</span></div>
+      <div class="kpi-card"><span class="kpi-label">Réussite</span><span class="kpi-val" style="color:var(--accent);">${globalRate}%</span></div>
+      <div class="kpi-card"><span class="kpi-label">Bilan (1u/pick)</span><span class="kpi-val" style="color:${roiColor};">${roiSign}${netUnits.toFixed(2)} u</span></div>
     `;
 
-    // Grouper par date
-    const byDate = {};
-    list.forEach(item => {
-      const d = item.matchDate ? new Date(item.matchDate) : new Date();
-      const key = d.toISOString().slice(0, 10);
-      if (!byDate[key]) {
-        const label = d.toLocaleDateString('fr-FR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
-        byDate[key] = { label: label.charAt(0).toUpperCase() + label.slice(1), items: [] };
-      }
-      byDate[key].items.push(item);
-    });
+    renderHistoryList();
+  } catch (err) {
+    console.error('Erreur historique:', err);
+    container.innerHTML = `<div class="empty">Erreur lors du chargement de l'historique.</div>`;
+  }
+}
 
-    container.innerHTML = '';
+function renderHistoryList() {
+  const container = document.getElementById('history-container');
+  const rawList = state.historyData || [];
+  if (rawList.length === 0) return;
 
-    Object.keys(byDate).sort().reverse().forEach(dateKey => {
-      const group = byDate[dateKey];
-      const totalWon   = group.items.reduce((acc, m) => acc + (m.summary?.won || 0), 0);
-      const totalLost  = group.items.reduce((acc, m) => acc + (m.summary?.lost || 0), 0);
-      const settled    = totalWon + totalLost;
-      const dayPct     = settled > 0 ? Math.round((totalWon / settled) * 100) : null;
+  const openKeys = new Set(
+    Array.from(container.querySelectorAll('.acc-open[data-acc-key]')).map(el => el.dataset.accKey)
+  );
 
-      const dayBadge = dayPct != null
-        ? `<span class="badge ${totalWon >= Math.ceil(settled / 2) ? 'badge-green' : 'badge-red'}">${totalWon}/${settled} Gagnés (${dayPct}%)</span>`
-        : `<span class="badge badge-orange">${group.items.length} match(s)</span>`;
+  const hf = state.historyFilter || 'ALL';
+  const hq = state.historySearch || '';
 
-      const dateAcc = document.createElement('div');
-      dateAcc.className = 'acc-date' + (openKeys.has(`d:${dateKey}`) ? ' acc-open' : '');
-      dateAcc.dataset.accKey = `d:${dateKey}`;
+  const matchPickFilter = p => {
+    if (hq && !p.playerName.toLowerCase().includes(hq)) return false;
+    if (hf === 'ALL') return true;
+    if (hf === 'won') return p.outcome === 'won';
+    if (hf === 'lost') return p.outcome === 'lost';
+    if (hf === 'pending') return !p.outcome || p.outcome === 'pending' || p.outcome.startsWith('live_');
+    return true;
+  };
 
-      const dateHead = document.createElement('button');
-      dateHead.type = 'button';
-      dateHead.className = 'acc-date-head';
-      dateHead.innerHTML = `
-        <div class="acc-left">
-          <span class="acc-chevron">▶</span>
-          <span>📅 ${group.label}</span>
-          <span style="color:var(--text-3);font-size:0.78rem;font-weight:600;">(${group.items.length} match${group.items.length > 1 ? 's' : ''})</span>
-        </div>
-        <div class="acc-right">${dayBadge}</div>
-      `;
-      dateHead.addEventListener('click', () => dateAcc.classList.toggle('acc-open'));
+  const list = rawList
+    .map(m => {
+      const teamHit = hq && (`${m.homeTeam} ${m.awayTeam}`.toLowerCase().includes(hq));
+      const filteredPicks = (m.picks || []).filter(p => teamHit ? (hf === 'ALL' || matchPickFilter({ ...p, playerName: p.playerName })) : matchPickFilter(p));
+      const filteredOthers = (m.otherLines || []).filter(p => teamHit ? (hf === 'ALL' || matchPickFilter({ ...p, playerName: p.playerName })) : matchPickFilter(p));
+      return { ...m, picks: filteredPicks, otherLines: filteredOthers };
+    })
+    .filter(m => m.picks.length > 0 || m.otherLines.length > 0);
 
-      const dateBody = document.createElement('div');
-      dateBody.className = 'acc-date-body';
+  if (list.length === 0) {
+    container.innerHTML = `<div class="empty">Aucun résultat pour ce filtre.</div>`;
+    return;
+  }
+
+  // Grouper par date
+  const byDate = {};
+  list.forEach(item => {
+    const d = item.matchDate ? new Date(item.matchDate) : new Date();
+    const key = d.toISOString().slice(0, 10);
+    if (!byDate[key]) {
+      const label = d.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+      byDate[key] = { label: label.charAt(0).toUpperCase() + label.slice(1), items: [] };
+    }
+    byDate[key].items.push(item);
+  });
+
+  container.innerHTML = '';
+  const sortedDates = Object.keys(byDate).sort().reverse();
+
+  sortedDates.forEach((dateKey, dateIdx) => {
+    const group = byDate[dateKey];
+    const totalWon   = group.items.reduce((acc, m) => acc + (m.summary?.won || 0), 0);
+    const totalLost  = group.items.reduce((acc, m) => acc + (m.summary?.lost || 0), 0);
+    const settled    = totalWon + totalLost;
+    const dayPct     = settled > 0 ? Math.round((totalWon / settled) * 100) : null;
+
+    const dayBadge = dayPct != null
+      ? `<span class="badge ${totalWon >= Math.ceil(settled / 2) ? 'badge-green' : 'badge-red'}">${totalWon}/${settled} (${dayPct}%)</span>`
+      : `<span class="badge badge-orange">${group.items.length} match${group.items.length > 1 ? 's' : ''}</span>`;
+
+    const isOpenDate = openKeys.has(`d:${dateKey}`) || (openKeys.size === 0 && dateIdx === 0) || Boolean(hq) || hf !== 'ALL';
+    const dateAcc = document.createElement('div');
+    dateAcc.className = 'acc-date' + (isOpenDate ? ' acc-open' : '');
+    dateAcc.dataset.accKey = `d:${dateKey}`;
+
+    const dateHead = document.createElement('button');
+    dateHead.type = 'button';
+    dateHead.className = 'acc-date-head';
+    dateHead.innerHTML = `
+      <div class="acc-left">
+        <span class="acc-chevron">▶</span>
+        <span>📅 ${group.label}</span>
+      </div>
+      <div class="acc-right">${dayBadge}</div>
+    `;
+    dateHead.addEventListener('click', () => dateAcc.classList.toggle('acc-open'));
+
+    const dateBody = document.createElement('div');
+    dateBody.className = 'acc-date-body';
 
       group.items.forEach(item => {
         const s = item.summary || {};
@@ -1108,11 +1382,11 @@ async function loadHistory(silent = false) {
 
           return `
             <tr${isDnp ? ' style="opacity:0.5;filter:grayscale(0.7);"' : ''}>
-              <td><div class="player-cell"><span class="team-tag">${getTeamAbbr(p.team)}</span><strong>${p.playerName}</strong></div></td>
-              <td><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'} ${p.line}</strong></td>
-              <td>${p.odd || 1.85}</td>
-              <td><strong>${p.probability != null ? p.probability : '-'}%</strong>${whyBtn}</td>
-              <td><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">${outHtml}${cBtn}</div></td>
+              <td data-label="Joueur"><div class="player-cell"><span class="team-tag">${getTeamAbbr(p.team)}</span><strong>${p.playerName}</strong></div></td>
+              <td data-label="Pari"><strong class="${isOver ? 'side-over' : 'side-under'}">${isOver ? 'PLUS' : 'MOINS'} ${p.line}</strong></td>
+              <td data-label="Cote">${p.odd || 1.85}</td>
+              <td data-label="Confiance"><strong>${p.probability != null ? p.probability : '-'}%</strong>${whyBtn}</td>
+              <td data-label="Résultat" class="col-full"><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">${outHtml}${cBtn}</div></td>
             </tr>${whyRow}
           `;
         };
@@ -1195,10 +1469,6 @@ async function loadHistory(silent = false) {
       dateAcc.appendChild(dateBody);
       container.appendChild(dateAcc);
     });
-  } catch (err) {
-    console.error('Erreur historique:', err);
-    container.innerHTML = `<div class="empty">Erreur lors du chargement de l'historique.</div>`;
-  }
 }
 
 // ============================================================

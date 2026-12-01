@@ -1,10 +1,13 @@
-const CACHE_NAME = 'nba-perflab-v1';
+const CACHE_NAME = 'nba-perflab-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/style.css',
   '/app.js',
   '/favicon.svg',
+  '/icon-180.png',
+  '/icon-192.png',
+  '/icon-512.png',
   '/manifest.json'
 ];
 
