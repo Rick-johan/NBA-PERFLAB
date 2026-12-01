@@ -1,0 +1,19 @@
+{
+  "name": "NBA PerfLab",
+  "short_name": "PerfLab",
+  "description": "Analyse NBA PRA, cotes Betclic.ci, suivi live et historique",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070a11",
+  "theme_color": "#070a11",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
